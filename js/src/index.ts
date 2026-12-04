@@ -71,8 +71,8 @@ export type Result = {
   reasons?: { answer: string; reason: string }[];
   /** Sign offs: who signed and how it was confirmed. */
   signoff?: Signoff;
-  /** Who made the final call: verified people, your team, or precedent (settled past decisions, with use_precedent). */
-  decided_by?: "verifiers" | "team" | "plures" | "precedent";
+  /** Who made the final call: verified people, your team, precedent (settled past decisions, with use_precedent), or "ai" when AI broke a tie (an account setting). */
+  decided_by?: "verifiers" | "team" | "plures" | "precedent" | "ai";
   /** The team member who decided, when decided_by is "team". */
   reviewer?: string;
   note?: string;
@@ -243,6 +243,34 @@ export type StandardsExample = { object: "standards_example"; id: string; verdic
 /** guidance is the rules as text, ready to add to an agent's instructions. */
 export type Standards = { object: "standards"; category: string | null; rules: StandardsRule[]; examples: StandardsExample[]; guidance: string };
 /** checked false means nothing was assessed (no rules yet, or the check was unavailable): never treat that as approval. */
+// ---------- Plures Learn: feedback, ranking and experiments ----------
+
+export type FeedbackVerdict = "good" | "forgettable" | "redo" | "skip";
+export type FeedbackSummary = {
+  object: "feedback_summary"; category: string; window_days: number; answers: number; avg_score: number | null;
+  good: number; forgettable: number; redo: number; skip: number;
+  /** Share of judged work called fine but forgettable: the number a good agent pushes down. */
+  forgettable_rate: number | null;
+  recent_notes: { note: string; verdict: FeedbackVerdict; at: string }[];
+  /** How well the taste model predicted the reviewers: null until it has predicted something. */
+  taste: { predictions: number; mean_error: number; hits: number; hit_rate: number } | null;
+};
+export type Ranking = {
+  object: "ranking"; category: string;
+  ranked: { id: string; score: number; reason: string }[];
+  best: string;
+  /** The top two are too close to call: ask a person to pick between them. */
+  torn: boolean;
+  basis: { liked: number; disliked: number; rules: number };
+};
+export type ExperimentReport = {
+  object: "experiment_report"; name: string; category: string; hypothesis: string | null; status: "running" | "decided" | "stopped"; winner: string | null;
+  arms: { arm: string; answers: number; avg_score: number | null; good: number; forgettable: number; redo: number; skip: number; metrics: Record<string, number> }[];
+  /** The arm to tag the next piece of work with (the one with the fewest answers), or null once decided. */
+  next_arm: string | null;
+  verdict: string;
+};
+
 export type StandardsCheck = { object: "standards_check"; pass: boolean; checked: boolean; summary: string; rules_considered: number; examples_considered: number; violations: { rule_id: string; rule: string; why: string }[]; suggestions: string[];
   /** The categories whose rules were applied: one you named (`label`), or one Plures judged the draft to be (`router`), with how sure it was from 0 to 1. */
   categories?: { category: string; by: "label" | "router"; fit: number }[] };
@@ -331,7 +359,7 @@ export type Balance = {
 };
 export type WebhookEvent = { id: string; type: "task.completed" | "task.expired" | "task.canceled"; created_at: string; data: Task };
 
-export const VERSION = "1.36.0";
+export const VERSION = "1.37.0";
 
 /** What you send Plures Pulse: the judgment call, and optionally what the agent knows, the kind of case and your written policy. */
 export type AskPulse = {
@@ -729,6 +757,44 @@ export class Plures {
       add: (p: { verdict: "like" | "dislike"; image_url?: string; text?: string; note?: string; category?: string }) => this.req<StandardsExample>("POST", "/api/v1/standards/examples", p),
       remove: (id: string) => this.req<{ object: "standards_example"; id: string; deleted: true }>("DELETE", `/api/v1/standards/examples/${encodeURIComponent(id)}`),
     },
+  };
+
+  /**
+   * Plures Learn: what people thought of your agent's work, kept so the agent improves. Free.
+   * record() keeps one verdict (good, forgettable, redo, skip) with an optional 1 to 5 score and note;
+   * put anything you measure (replies, refunds) in outcome, and tag an experiment's work with
+   * outcome.experiment and outcome.arm. summary() is how each category was judged lately: read it
+   * before your agent's next run.
+   */
+  feedback = {
+    record: (p: { category: string; verdict: FeedbackVerdict; score?: number; note?: string; subject_id?: string; agent?: string; outcome?: Record<string, unknown> }) =>
+      this.req<{ object: "feedback"; recorded: true }>("POST", "/api/v1/feedback", p),
+    summary: (p: { category?: string; days?: number } = {}) => {
+      const q = new URLSearchParams();
+      if (p.category) q.set("category", p.category);
+      if (p.days != null) q.set("days", String(p.days));
+      return this.req<{ object: "list"; data: FeedbackSummary[] }>("GET", `/api/v1/feedback${q.size ? `?${q}` : ""}`);
+    },
+  };
+
+  /**
+   * Plures Learn: score 1 to 6 drafts the way your reviewers have judged past work in this category
+   * (the feedback recorded above and your Standards rules). Show `best` to the person; when `torn` is
+   * true, ask them to pick between the top two instead, since that answer teaches the most.
+   */
+  rank = (p: { category: string; candidates: { id: string; text: string }[]; context?: string }) => this.req<Ranking>("POST", "/api/v1/rank", p);
+
+  /**
+   * Plures Learn: controlled experiments. start() declares two to four arms (at most two experiments
+   * run per category); tag each piece of work's feedback with outcome.experiment and outcome.arm.
+   * list() compares the arms; a winner is called only once every arm has enough answers and the gap
+   * is clear.
+   */
+  experiments = {
+    start: (p: { category: string; name: string; arms: string[]; hypothesis?: string }) =>
+      this.req<{ object: "experiment"; name: string; category: string; arms: string[]; status: string }>("POST", "/api/v1/experiments", p),
+    list: (p: { category?: string } = {}) =>
+      this.req<{ object: "list"; data: ExperimentReport[] }>("GET", `/api/v1/experiments${p.category ? `?category=${encodeURIComponent(p.category)}` : ""}`),
   };
 
   /**
