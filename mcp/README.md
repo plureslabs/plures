@@ -81,6 +81,12 @@ Set `route: "team"` to send a decision straight to your own team instead of veri
 
 **`get_scorecard`**: whether precedents and standards are working for this account: accuracy from spot checks, share answered by precedent, right the first time, standards false alarms, time and cost, each with how many decisions it rests on. Read only. Free.
 
+**`record_feedback`** and **`get_feedback`** (1.19+): Plures Learn. Keep a person's verdict on the agent's work (good, forgettable, redo, skip, a 1 to 5 score, their note), and read how each kind of work was judged lately before producing more. Free.
+
+**`rank_drafts`** (1.19+): scores several versions of a draft the way the team judged past work; show the best, and when it is torn ask the person to pick between the top two.
+
+**`start_experiment`** and **`get_experiments`** (1.19+): test a change with two to four arms instead of guessing; results per arm, the arm to use next, and a winner only once the data is clear.
+
 **`get_standards`**: what the team wants its agents' work to look like: the standing rules in force and recent examples of what they like and don't. Call it before producing work the team will judge. Free.
 
 **`check_against_standards`**: holds a draft (text, a public image link, or both) up against those rules and examples, and says which rules it breaks and why. A check that could not assess the draft is not approval.

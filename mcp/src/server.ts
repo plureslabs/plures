@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Plures, PluresError, type Task } from "plures";
 
-export const VERSION = "1.18.0";
+export const VERSION = "1.19.0";
 
 export type ServerOptions = {
   /** A Plures API key (pk_test_ or pk_live_). Without one, every tool explains how to get one. */
@@ -41,6 +41,9 @@ export function createServer(opts: ServerOptions = {}): McpServer {
       "Before you produce work a team will judge (a post, a reply, a design, an image), call get_standards for that kind of work and follow the rules it returns; they are the team's standing instructions. " +
       "When a draft is ready, call check_against_standards and fix what it reports before asking a person. A check that says it could not assess the draft is not approval. " +
       "When the user states a standing preference for their agents' work, offer to save it with add_standards_rule; when they show something they like or dislike, add_standards_example. " +
+      "To improve from what people thought of your work: record_feedback after a person judges it (good, forgettable, redo, skip, with a 1 to 5 score and their note), and get_feedback before your next run, pushing forgettable_rate down. " +
+      "When you have several versions of a draft, rank_drafts scores them the way the team judged past work; show the best, and when it is torn ask the person to pick between the top two. " +
+      "To test an idea instead of drifting, start_experiment with two to four arms, tag each piece of work's feedback with its arm, and follow get_experiments for which arm to use next and the winner. " +
       "get_scorecard says whether precedents and standards are working for this account (accuracy, share answered by precedent, right the first time, false alarms, time and cost), each with how many decisions it rests on; read it before relying on use_precedent, and when the user asks how their agents are doing. It is read only: settings and suggested changes are answered by a person in the dashboard. " +
       "audit_my_agent sends an audit (the first is free, more cost $0.20 a decision from credit) of up to 50 decisions the agent already made (from logs or a database), and get_audit_report reads the results; suggest it when a developer wants to know where their agent goes wrong before integrating. " +
       "Use ask_judgment when there's no right answer to check, only what people think: which of two replies, designs or model answers is better, whether a customer would accept something, how well work meets a brief, whether a design, video or generated image has a flaw. " +
@@ -381,6 +384,108 @@ export function createServer(opts: ServerOptions = {}): McpServer {
   const shown = (m: Measure, v: number | null) => v == null ? "no data"
     : m.unit === "ratio" ? `${Math.round(v * 100)}%` : m.unit === "cents" ? `$${(v / 100).toFixed(2)}`
     : v < 90 ? `${Math.round(v)} sec` : v < 5400 ? `${Math.round(v / 60)} min` : `${Math.round(v / 360) / 10} h`;
+
+  type FbSummary = { category: string; window_days: number; answers: number; avg_score: number | null; good: number; forgettable: number; redo: number; skip: number; forgettable_rate: number | null;
+    recent_notes: { note: string; verdict: string }[]; taste: { predictions: number; mean_error: number; hit_rate: number } | null };
+
+  server.registerTool("record_feedback", {
+    title: "Record what a person thought of the work",
+    description: "Keeps one person's verdict on a piece of your work so you learn from it: good, forgettable (fine but forgettable), redo or skip, with an optional 1 to 5 score and their note. " +
+      "Put anything measured in outcome (replies, refunds), and tag an experiment's work with outcome.experiment and outcome.arm. Free.",
+    inputSchema: {
+      category: z.string().min(1).max(80).describe("The kind of work: social, support replies, logos"),
+      verdict: z.enum(["good", "forgettable", "redo", "skip"]).describe("good, forgettable (posted or kept but unremarkable), redo or skip"),
+      score: z.number().int().min(1).max(5).optional().describe("The person's 1 to 5 score, if they gave one"),
+      note: z.string().max(1000).optional().describe("What they said, in their words"),
+      subject_id: z.string().max(120).optional().describe("Your id for the piece of work"),
+      outcome: z.record(z.unknown()).optional().describe("Numbers you track for it, and experiment and arm when it belongs to an experiment"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  }, async (p) => {
+    if (!KEY) return noKey();
+    try {
+      await api("POST", "/api/v1/feedback", { ...p, agent: "mcp" });
+      return { content: [{ type: "text" as const, text: `Recorded: ${p.verdict}${p.score ? ` (${p.score} of 5)` : ""} for ${p.category}.` }] };
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool("get_feedback", {
+    title: "How the work was judged lately",
+    description: "Returns how each kind of work was judged in the last days: average score, the share called fine but forgettable, redo and skip counts, the latest notes, and how well the taste model predicts the reviewers. " +
+      "Read it before producing more of that work and act on the notes. Free.",
+    inputSchema: {
+      category: z.string().max(80).optional().describe("One kind of work. Leave out for all"),
+      days: z.number().int().min(1).max(90).optional().describe("How far back. Default 14"),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async (p) => {
+    if (!KEY) return noKey();
+    try {
+      const q = new URLSearchParams();
+      if (p.category) q.set("category", p.category);
+      if (p.days != null) q.set("days", String(p.days));
+      const r = await api("GET", `/api/v1/feedback${q.size ? `?${q}` : ""}`) as { data: FbSummary[] };
+      const text = r.data.length ? r.data.map((f) => [
+        `${f.category}, last ${f.window_days} days: ${f.answers} answers, average ${f.avg_score ?? "no score"}, forgettable ${f.forgettable_rate == null ? "n/a" : `${Math.round(f.forgettable_rate * 100)}%`}, ${f.redo} redo, ${f.skip} skipped.`,
+        ...(f.taste ? [`Taste model: off by ${f.taste.mean_error} on average over ${f.taste.predictions} predictions, within one point ${Math.round(f.taste.hit_rate * 100)}% of the time.`] : []),
+        ...f.recent_notes.slice(0, 6).map((n) => `- (${n.verdict}) ${n.note}`),
+      ].join("\n")).join("\n\n") : "No feedback recorded yet.";
+      return { content: [{ type: "text" as const, text }], structuredContent: r as unknown as Record<string, unknown> };
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool("rank_drafts", {
+    title: "Rank drafts the way the team would",
+    description: "Scores 1 to 6 versions of a draft 1 to 5 the way this team has judged past work of this kind (recorded feedback and their standards). " +
+      "Show the best to the person. When torn is true the top two are too close to call: ask the person to pick between them.",
+    inputSchema: {
+      category: z.string().min(1).max(80).describe("The kind of work"),
+      candidates: z.array(z.object({ id: z.string().min(1).max(80), text: z.string().min(1).max(8000) })).min(1).max(6).describe("The versions, each with your id"),
+      context: z.string().max(1000).optional().describe("What the work is for"),
+    },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async (p) => {
+    if (!KEY) return noKey();
+    try {
+      const r = await api("POST", "/api/v1/rank", p) as { ranked: { id: string; score: number; reason: string }[]; best: string; torn: boolean };
+      const text = [`Best: ${r.best}${r.torn ? " (torn: ask the person to pick between the top two)" : ""}`, ...r.ranked.map((x) => `- ${x.id}: ${x.score} of 5. ${x.reason}`)].join("\n");
+      return { content: [{ type: "text" as const, text }], structuredContent: r as unknown as Record<string, unknown> };
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool("start_experiment", {
+    title: "Start an experiment",
+    description: "Declares a controlled experiment with two to four arms, so a change is tested instead of guessed. At most two run per kind of work. " +
+      "Then tag each piece of work's feedback (record_feedback outcome) with experiment and arm, and use the arm get_experiments says is next.",
+    inputSchema: {
+      category: z.string().min(1).max(80).describe("The kind of work"),
+      name: z.string().min(1).max(60).describe("A short name, like hook-style"),
+      arms: z.array(z.string().min(1).max(60)).min(2).max(4).describe("The versions to compare, like [\"question\", \"claim\"]"),
+      hypothesis: z.string().max(500).optional().describe("What you expect and why"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  }, async (p) => {
+    if (!KEY) return noKey();
+    try {
+      const r = await api("POST", "/api/v1/experiments", p) as { name: string; arms: string[] };
+      return { content: [{ type: "text" as const, text: `Experiment ${r.name} running with arms ${r.arms.join(", ")}. Tag feedback with outcome {"experiment": "${r.name}", "arm": ...}.` }] };
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool("get_experiments", {
+    title: "Experiment results",
+    description: "Running and recent experiments: answers and average score per arm, the arm to use next, and the verdict. A winner is only called once every arm has enough answers and the gap is clear. Free.",
+    inputSchema: { category: z.string().max(80).optional().describe("One kind of work. Leave out for all") },
+    annotations: { readOnlyHint: true, openWorldHint: true },
+  }, async (p) => {
+    if (!KEY) return noKey();
+    try {
+      const r = await api("GET", `/api/v1/experiments${p.category ? `?category=${encodeURIComponent(p.category)}` : ""}`) as { data: { name: string; status: string; next_arm: string | null; verdict: string; arms: { arm: string; answers: number; avg_score: number | null }[] }[] };
+      const text = r.data.length ? r.data.map((e) => [`${e.name} (${e.status}): ${e.verdict}${e.next_arm ? ` Next arm: ${e.next_arm}.` : ""}`,
+        ...e.arms.map((a) => `- ${a.arm}: ${a.answers} answers, average ${a.avg_score ?? "none yet"}`)].join("\n")).join("\n\n") : "No experiments yet.";
+      return { content: [{ type: "text" as const, text }], structuredContent: r as unknown as Record<string, unknown> };
+    } catch (e) { return fail(e); }
+  });
 
   server.registerTool("get_scorecard", {
     title: "Is it working",

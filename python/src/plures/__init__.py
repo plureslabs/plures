@@ -12,7 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "1.35.0"
+__version__ = "1.36.0"
 
 _UNSET = object()  # a keyword argument left out, as opposed to None
 __all__ = ["Plures", "PluresError", "PaymentRequiredError", "verify_webhook", "__version__"]
@@ -182,6 +182,44 @@ class Plures:
         text, ready to add to your agent's instructions. Free. The same for test and live keys."""
         q = {k: v for k, v in {"category": category, "examples": examples}.items() if v is not None}
         return self._req("GET", "/api/v1/standards" + ("?" + urllib.parse.urlencode(q) if q else ""))
+
+    def record_feedback(self, category, verdict, score=None, note=None, subject_id=None, agent=None, outcome=None):
+        """Plures Learn: keep what a person thought of your agent's work, so it improves. verdict is
+        good, forgettable (fine but forgettable), redo or skip; score is 1 to 5. Put anything you
+        measure in outcome (for example {"replies": 4}), and tag an experiment's work with
+        outcome={"experiment": name, "arm": arm}. Free."""
+        body = {k: v for k, v in {"category": category, "verdict": verdict, "score": score, "note": note,
+                                  "subject_id": subject_id, "agent": agent, "outcome": outcome}.items() if v is not None}
+        return self._req("POST", "/api/v1/feedback", body)
+
+    def get_feedback(self, category=None, days=None):
+        """How each category's work was judged lately: answers, avg_score, forgettable_rate, the latest
+        notes, and taste (how well the taste model predicted the reviewers). Read it before your
+        agent's next run. Free."""
+        q = {k: v for k, v in {"category": category, "days": days}.items() if v is not None}
+        return self._req("GET", "/api/v1/feedback" + ("?" + urllib.parse.urlencode(q) if q else ""))
+
+    def rank_drafts(self, category, candidates, context=None):
+        """Plures Learn: score 1 to 6 drafts ([{"id": ..., "text": ...}]) the way your reviewers have
+        judged past work in this category. Show best to the person; when torn is True, ask them to
+        pick between the top two instead."""
+        body = {"category": category, "candidates": candidates}
+        if context is not None:
+            body["context"] = context
+        return self._req("POST", "/api/v1/rank", body)
+
+    def start_experiment(self, category, name, arms, hypothesis=None):
+        """Plures Learn: start a controlled experiment with two to four arms (at most two run per
+        category). Tag each piece of work's feedback with outcome={"experiment": name, "arm": arm}."""
+        body = {"category": category, "name": name, "arms": arms}
+        if hypothesis is not None:
+            body["hypothesis"] = hypothesis
+        return self._req("POST", "/api/v1/experiments", body)
+
+    def list_experiments(self, category=None):
+        """Experiments with results per arm, next_arm (the arm to use next) and the verdict. A winner
+        is called only once every arm has enough answers and the gap is clear."""
+        return self._req("GET", "/api/v1/experiments" + ("?" + urllib.parse.urlencode({"category": category}) if category else ""))
 
     def check_standards(self, draft=None, image_url=None, category=None):
         """Holds a draft up against the team's rules and examples before a person sees it. Returns
