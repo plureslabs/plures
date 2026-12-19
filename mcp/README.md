@@ -87,6 +87,8 @@ Set `route: "team"` to send a decision straight to your own team instead of veri
 
 **`start_experiment`** and **`get_experiments`** (1.19+): test a change with two to four arms instead of guessing; results per arm, the arm to use next, and a winner only once the data is clear.
 
+**`plan_standards_test`** (1.20+): before making a piece of work, follow the team's preferences or test breaking one of them on purpose. Hard rules are never bent; `check_against_standards` now says which broken rules are hard. Free.
+
 **`get_standards`**: what the team wants its agents' work to look like: the standing rules in force and recent examples of what they like and don't. Call it before producing work the team will judge. Free.
 
 **`check_against_standards`**: holds a draft (text, a public image link, or both) up against those rules and examples, and says which rules it breaks and why. A check that could not assess the draft is not approval.

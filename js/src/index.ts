@@ -237,7 +237,13 @@ export type Scorecard = {
     evidence: { decisions_replayed: number; now: { settles: number; wrong: number }; with_change: { settles: number; wrong: number } }; created_at: string } | null;
 };
 
-export type StandardsRule = { object: "standards_rule"; id: string; text: string; category: string | null; status: "proposed" | "active" | "declined" | "retired"; source: "manual" | "team" | "inferred"; created_at: string; approved_at: string | null };
+/** firmness: hard rules are never bent (breaking one blocks the work); a preference is the team's default, and
+ *  about explore_rate of the work deliberately tries the opposite as a test (see standards.bend). */
+export type StandardsRule = { object: "standards_rule"; id: string; text: string; category: string | null; status: "proposed" | "active" | "declined" | "retired"; source: "manual" | "team" | "inferred"; created_at: string; approved_at: string | null;
+  firmness?: "hard" | "preference"; explore_rate?: number };
+/** The arm for the next piece of work. On "vary", do the opposite of `rule` and pass bending: rule_id to standards.check;
+ *  report results on feedback.record with outcome { experiment, arm, metrics }. rule_id is null when nothing is being tested. */
+export type StandardsBend = { object: "standards_bend"; arm: "follow" | "vary"; rule_id: string | null; rule: string | null; experiment: string | null };
 /** Something the team likes or doesn't. description and tags are written by Plures shortly after it is added. */
 export type StandardsExample = { object: "standards_example"; id: string; verdict: "like" | "dislike"; category: string | null; note: string | null; text: string | null; image_url: string | null; description: string | null; tags: string[]; created_at: string };
 /** guidance is the rules as text, ready to add to an agent's instructions. */
@@ -271,7 +277,10 @@ export type ExperimentReport = {
   verdict: string;
 };
 
-export type StandardsCheck = { object: "standards_check"; pass: boolean; checked: boolean; summary: string; rules_considered: number; examples_considered: number; violations: { rule_id: string; rule: string; why: string }[]; suggestions: string[];
+export type StandardsCheck = { object: "standards_check"; pass: boolean; checked: boolean; summary: string; rules_considered: number; examples_considered: number;
+  violations: { rule_id: string; rule: string; why: string; firmness?: "hard" | "preference"; bent?: boolean }[]; suggestions: string[];
+  /** true when a hard rule is broken: never send this work on. Broken preferences alone don't block. */
+  blocking?: boolean;
   /** The categories whose rules were applied: one you named (`label`), or one Plures judged the draft to be (`router`), with how sure it was from 0 to 1. */
   categories?: { category: string; by: "label" | "router"; fit: number }[] };
 /** @deprecated Taste is now Standards: see the Standards types. */
@@ -734,7 +743,11 @@ export class Plures {
       if (p.examples != null) q.set("examples", String(p.examples));
       return this.req<Standards>("GET", `/api/v1/standards${q.size ? `?${q}` : ""}`);
     },
-    check: (p: { draft?: string; image_url?: string; category?: string }) => this.req<StandardsCheck>("POST", "/api/v1/standards/check", p),
+    /** bending: the rule_id that standards.bend told this work to break on purpose (reported as bent, not counted). */
+    check: (p: { draft?: string; image_url?: string; category?: string; bending?: string }) => this.req<StandardsCheck>("POST", "/api/v1/standards/check", p),
+    /** Before making a piece of work: follow the team's preferences, or break one on purpose as a test. Hard rules are never bent.
+     *  metric: the number that decides the test (replies, click_rate...); left out, the team's verdicts decide. */
+    bend: (p: { category: string; metric?: string }) => this.req<StandardsBend>("POST", "/api/v1/standards/bend", p),
     rules: {
       list: (p: { status?: StandardsRule["status"] | "all"; category?: string } = {}) => {
         const q = new URLSearchParams();
@@ -742,8 +755,11 @@ export class Plures {
         if (p.category) q.set("category", p.category);
         return this.req<{ object: "list"; data: StandardsRule[] }>("GET", `/api/v1/standards/rules${q.size ? `?${q}` : ""}`);
       },
-      /** In force at once. */
-      add: (p: { text: string; category?: string }) => this.req<StandardsRule>("POST", "/api/v1/standards/rules", p),
+      /** In force at once. firmness left out: Plures decides from what the rule is about (money, facts, safety, the law: hard). */
+      add: (p: { text: string; category?: string; firmness?: "hard" | "preference"; explore_rate?: number }) => this.req<StandardsRule>("POST", "/api/v1/standards/rules", p),
+      /** Make a rule hard or a preference; explore_rate (0 to 0.5) is how often a preference is tested. Hard stops its test. */
+      setFirmness: (id: string, p: { firmness: "hard" | "preference"; explore_rate?: number }) =>
+        this.req<StandardsRule & { test: { status: string; verdict: string; follow: number; vary: number; winner: string | null } | null }>("PATCH", `/api/v1/standards/rules/${encodeURIComponent(id)}`, p),
       retire: (id: string) => this.req<StandardsRule>("DELETE", `/api/v1/standards/rules/${encodeURIComponent(id)}`),
     },
     examples: {

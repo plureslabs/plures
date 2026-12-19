@@ -221,14 +221,17 @@ class Plures:
         is called only once every arm has enough answers and the gap is clear."""
         return self._req("GET", "/api/v1/experiments" + ("?" + urllib.parse.urlencode({"category": category}) if category else ""))
 
-    def check_standards(self, draft=None, image_url=None, category=None):
+    def check_standards(self, draft=None, image_url=None, category=None, bending=None):
         """Holds a draft up against the team's rules and examples before a person sees it. Returns
         pass, the rules it breaks with the reason for each, and suggestions. checked False means
         nothing was assessed (no rules yet, or the check was unavailable): never treat that as
         approval. image_url is a public https PNG, JPEG, WebP or GIF up to 4 MB. category need not be
         exact or sent at all: Plures reads the draft and applies the rules of each category it is
-        sure enough the draft belongs to; categories in the result lists which were applied."""
-        body = {k: v for k, v in {"draft": draft, "image_url": image_url, "category": category}.items() if v is not None}
+        sure enough the draft belongs to; categories in the result lists which were applied.
+        Each violation says whether the rule is hard or a preference; blocking is True when a hard
+        rule is broken (never send that work on). bending is the rule_id that bend_standards told
+        this work to break on purpose: breaking it is reported as bent and doesn't fail the check."""
+        body = {k: v for k, v in {"draft": draft, "image_url": image_url, "category": category, "bending": bending}.items() if v is not None}
         return self._req("POST", "/api/v1/standards/check", body)
 
     def list_standards_rules(self, status=None, category=None):
@@ -236,10 +239,28 @@ class Plures:
         q = {k: v for k, v in {"status": status, "category": category}.items() if v is not None}
         return self._req("GET", "/api/v1/standards/rules" + ("?" + urllib.parse.urlencode(q) if q else ""))
 
-    def add_standards_rule(self, text, category=None):
-        """Adds a standing rule, in force at once. One plain sentence, up to 400 characters."""
-        body = {k: v for k, v in {"text": text, "category": category}.items() if v is not None}
+    def add_standards_rule(self, text, category=None, firmness=None, explore_rate=None):
+        """Adds a standing rule, in force at once. One plain sentence, up to 400 characters.
+        firmness: "hard" (never bent) or "preference" (the default; a share of work tests the
+        opposite). Left out, Plures decides from what the rule is about (money, facts, safety,
+        the law: hard). explore_rate: for a preference, 0 to 0.5 (default 0.2)."""
+        body = {k: v for k, v in {"text": text, "category": category, "firmness": firmness, "explore_rate": explore_rate}.items() if v is not None}
         return self._req("POST", "/api/v1/standards/rules", body)
+
+    def set_standards_rule_firmness(self, rule_id, firmness, explore_rate=None):
+        """Makes a rule "hard" or a "preference". Making it hard stops any test of it. Returns the
+        rule with its latest test (status, verdict, follow, vary, winner)."""
+        body = {k: v for k, v in {"firmness": firmness, "explore_rate": explore_rate}.items() if v is not None}
+        return self._req("PATCH", "/api/v1/standards/rules/" + urllib.parse.quote(rule_id), body)
+
+    def bend_standards(self, category, metric=None):
+        """Call before your agent makes a piece of work: arm "follow" (as usual) or "vary" (break
+        rule on purpose, as a test). Hard rules are never bent. On vary, pass bending=rule_id to
+        check_standards, and report how each piece did with record_feedback(outcome={"experiment":
+        ..., "arm": ..., "metrics": {metric: n}}). rule_id is None when nothing is being tested.
+        When breaking the rule clearly does better, your team is asked to keep it or let it go."""
+        body = {k: v for k, v in {"category": category, "metric": metric}.items() if v is not None}
+        return self._req("POST", "/api/v1/standards/bend", body)
 
     def retire_standards_rule(self, rule_id):
         return self._req("DELETE", "/api/v1/standards/rules/" + urllib.parse.quote(rule_id))
