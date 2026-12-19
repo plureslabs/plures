@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { Plures, PluresError, type Task } from "plures";
 
-export const VERSION = "1.19.0";
+export const VERSION = "1.20.0";
 
 export type ServerOptions = {
   /** A Plures API key (pk_test_ or pk_live_). Without one, every tool explains how to get one. */
@@ -544,16 +544,18 @@ export function createServer(opts: ServerOptions = {}): McpServer {
       draft: z.string().max(12000).optional().describe("The text of the draft"),
       image_url: z.string().url().optional().describe("A public https link to the image: PNG, JPEG, WebP or GIF up to 4 MB"),
       category: z.string().max(80).optional().describe("The kind of work, if you know the team's name for it. Optional and need not be exact: Plures reads the draft and applies the rules of every category it fits"),
+      bending: z.string().max(80).optional().describe("The rule_id that plan_standards_test told this work to break on purpose. Breaking it is reported, not counted"),
     },
     annotations: { readOnlyHint: true, openWorldHint: true },
   }, async (p) => {
     if (!KEY) return noKey();
     if (!p.draft && !p.image_url) return { content: [{ type: "text" as const, text: "Send draft, image_url, or both." }], isError: true };
     try {
-      const r = await api("POST", "/api/v1/standards/check", p) as { pass: boolean; checked: boolean; summary: string; violations: { rule: string; why: string }[]; suggestions: string[]; categories?: { category: string; by: string; fit: number }[] };
+      const r = await api("POST", "/api/v1/standards/check", p) as { pass: boolean; checked: boolean; blocking?: boolean; summary: string; violations: { rule: string; why: string; firmness?: string; bent?: boolean }[]; suggestions: string[]; categories?: { category: string; by: string; fit: number }[] };
+      const counted = r.violations.filter((v) => !v.bent);
       const text = !r.checked ? `Not checked: ${r.summary} This is not approval.`
-        : [r.pass ? `Passes the team's rules. ${r.summary}` : `Breaks ${r.violations.length} of the team's rules. ${r.summary}`,
-          ...r.violations.map((v) => `- Rule: "${v.rule}" Why: ${v.why}`),
+        : [r.pass ? `Passes the team's rules. ${r.summary}` : `Breaks ${counted.length} of the team's rules${r.blocking ? ", including a hard rule: don't send this on until it's fixed" : ""}. ${r.summary}`,
+          ...r.violations.map((v) => `- ${v.bent ? "Tested on purpose" : v.firmness === "hard" ? "Hard rule" : "Preference"}: "${v.rule}" Why: ${v.why}`),
           ...(r.suggestions.length ? ["Suggestions:", ...r.suggestions.map((x) => `- ${x}`)] : []),
           ...(r.categories?.length ? [`Checked as: ${r.categories.map((c) => (c.by === "label" ? c.category : `${c.category} (${Math.round(c.fit * 100)}% sure)`)).join(", ")}, plus the rules for all work.`] : [])].join("\n");
       return { content: [{ type: "text" as const, text }], structuredContent: r as unknown as Record<string, unknown> };
@@ -566,6 +568,7 @@ export function createServer(opts: ServerOptions = {}): McpServer {
     inputSchema: {
       text: z.string().min(8).max(400).describe("The rule, as one plain sentence an agent can follow"),
       category: z.string().max(80).optional().describe("The kind of work it applies to. Leave out to apply to everything"),
+      firmness: z.enum(["hard", "preference"]).optional().describe("hard: never bent (money, facts, safety, the law, acting without a yes). preference: the default, tested now and then. Leave out to let Plures decide"),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
   }, async (p) => {
@@ -573,6 +576,27 @@ export function createServer(opts: ServerOptions = {}): McpServer {
     try {
       const r = await api("POST", "/api/v1/standards/rules", p) as TRule;
       return { content: [{ type: "text" as const, text: `Saved as a rule${r.category ? ` for ${r.category}` : " for all work"}: "${r.text}" (${r.id}). The team can retire it on the Standards page of their dashboard.` }], structuredContent: r as unknown as Record<string, unknown> };
+    } catch (e) { return fail(e); }
+  });
+
+  server.registerTool("plan_standards_test", {
+    title: "Follow the team's preferences, or test breaking one",
+    description: "Call before making a piece of work. Hard rules are never bent. About one piece in five is told to break one of the team's preferences on purpose, as a test; the rest follow them. " +
+      "On vary: do the opposite of that one rule, done well, pass bending: rule_id to check_against_standards, and report how it did with record_feedback (outcome: { experiment, arm, metrics }). " +
+      "When breaking the rule clearly does better, the team is asked to keep it or let it go. Free.",
+    inputSchema: {
+      category: z.string().max(80).describe("The kind of work"),
+      metric: z.string().max(40).optional().describe("The number that decides the test, such as replies or click_rate. Leave out to let the team's verdicts decide"),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  }, async (p) => {
+    if (!KEY) return noKey();
+    try {
+      const r = await api("POST", "/api/v1/standards/bend", p) as { arm: string; rule_id: string | null; rule: string | null; experiment: string | null };
+      const text = !r.rule_id ? "Follow all of the team's rules as usual: no preference is being tested for this kind of work."
+        : r.arm === "vary" ? `This piece is a test: deliberately do NOT follow the preference "${r.rule}". Try the opposite, done well; every hard rule still applies. Check it with bending: "${r.rule_id}", and report results with outcome { experiment: "${r.experiment}", arm: "vary" }.`
+        : `Follow the team's rules as usual, including "${r.rule}". Report results with outcome { experiment: "${r.experiment}", arm: "follow" }.`;
+      return { content: [{ type: "text" as const, text }], structuredContent: r as unknown as Record<string, unknown> };
     } catch (e) { return fail(e); }
   });
 
